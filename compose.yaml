@@ -1,0 +1,13 @@
+# Freshbos in Docker: see docs/docker.md.
+services:
+  freshbos:
+    build: .
+    image: freshbos:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FRESHBOS_PORT:-8790}:8080"
+    env_file: .env.docker
+    volumes:
+      - data:/data
+volumes:
+  data:
