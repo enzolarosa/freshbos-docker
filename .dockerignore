@@ -1,0 +1,11 @@
+.git
+.cloudflare
+.dev.vars*
+.env*
+.wrangler
+data
+docs
+e2e
+node_modules
+*.sqlite*
+*token*.json

@@ -1,0 +1,79 @@
+# Builds ghcr.io/<owner>/freshbos:<version> (arm64) from an upstream release plus this fork's
+# Docker files. Weekly it builds the latest release if there is no image for it yet.
+name: Docker image
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Upstream release to build, for example 0.8.25 (empty = latest)
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-image
+
+jobs:
+  image:
+    if: github.repository == 'enzolarosa/freshbos-docker'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/freshbos
+      GH_TOKEN: ${{ github.token }}
+      INPUT: ${{ inputs.version }}
+    steps:
+      - name: Log in to the registry
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Pick the version
+        id: pick
+        run: |
+          version=${INPUT:-$(gh release view -R wesbos/freshbos --json tagName --jq .tagName)}
+          version=${version#v}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && docker manifest inspect "$IMAGE:$version" > /dev/null 2>&1; then
+            echo "$version is already built" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.pick.outputs.build
+        with:
+          path: fork
+      - uses: actions/checkout@v4
+        if: steps.pick.outputs.build
+        with:
+          repository: wesbos/freshbos
+          ref: v${{ steps.pick.outputs.version }}
+          path: src
+      - name: Build
+        if: steps.pick.outputs.build
+        env:
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          cp -r fork/Dockerfile fork/.dockerignore fork/docker src/
+          docker build -t "$IMAGE:$VERSION" \
+            --build-arg GITHUB_SHA="$(git -C src rev-parse HEAD)" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.version="$VERSION" src
+      - name: Smoke test
+        if: steps.pick.outputs.build
+        env:
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          docker run -d --name app -p 127.0.0.1:8790:8080 -e APP_URL=http://localhost:8790 \
+            -e SETTINGS_ENCRYPTION_KEY="$(openssl rand -base64 32)" "$IMAGE:$VERSION"
+          for i in $(seq 60); do curl -fs http://localhost:8790/api/health > /dev/null && break; sleep 1; done
+          node src/scripts/smoke.mjs http://localhost:8790 || { docker logs app; exit 1; }
+      - name: Publish
+        if: steps.pick.outputs.build
+        env:
+          VERSION: ${{ steps.pick.outputs.version }}
+        run: |
+          docker push "$IMAGE:$VERSION"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$VERSION" >> "$GITHUB_STEP_SUMMARY"
